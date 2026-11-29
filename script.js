@@ -81,9 +81,11 @@ function attrUrl(url) {
 }
 
 // ===== APP ЭХЛҮҮЛЭХ =====
-window.onload = async function () {
-    showLoading('Платформ ачааллаж байна...');
+// Бүтэн дэлгэцийн "ачааллаж байна" давхаргагүй — хуудас шууд харагдаж, кинонууд ирэх хүртэл
+// нүүрэнд skeleton карт харагдана. window.onload биш тул зураг/фонт ачаалагдахыг хүлээхгүй.
+let initialDataLoaded = false;
 
+async function initApp() {
     const bankNumEl  = document.getElementById('khanBankNum');
     const bankNameEl = document.getElementById('bankNameDisplay');
     if (bankNumEl)  bankNumEl.textContent  = BANK_ACCOUNT;
@@ -95,18 +97,8 @@ window.onload = async function () {
     overlay.onclick = closeSidebar;
     document.body.appendChild(overlay);
 
-    const { data: { session } } = await supabaseClient.auth.getSession();
-    if (session) {
-        const { data: profile } = await supabaseClient
-            .from('profile')
-            .select('*')
-            .eq('id', session.user.id)
-            .single();
-        if (profile) {
-            currentUser = profile;
-            sessionStorage.setItem('nova_current_user', JSON.stringify(currentUser));
-        }
-    }
+    checkAuthUI();      // sessionStorage-д хадгалсан хэрэглэгчээр header-ийг шууд зурна
+    renderHomeMovies(); // skeleton
 
     supabaseClient.auth.onAuthStateChange((event, _session) => {
         if (event === 'PASSWORD_RECOVERY') {
@@ -124,15 +116,31 @@ window.onload = async function () {
         });
     }
 
-    await loadInitialDataFromSupabase();
+    try {
+        await loadInitialDataFromSupabase();
+    } catch (err) {
+        // Сүлжээ тасарсан ч skeleton дээр гацахгүй
+        console.error('Эхний өгөгдөл татах алдаа:', err);
+        initialDataLoaded = true;
+        renderHomeMovies();
+        showToast('Өгөгдөл татаж чадсангүй. Хуудсаа дахин ачаална уу.', 'error');
+    }
     checkAuthUI();
     updateRequestBadge();
-    showPage('homePage');
-    hideLoading();
+
+    // Ачааллах үеэр өөр хуудас руу шилжсэн бол тэр хуудсыг шинэ өгөгдлөөр дахин зурна
+    // (showPage дуудахгүй — хэрэглэгчийг нүүр рүү буцаахгүй, history/scroll хөндөхгүй)
+    let page = document.querySelector('.page-section:not(.hidden)')?.id;
+    if (page === 'allMoviesPage') renderAllMoviesPage();
+    if (page === 'vipPage')       renderVipPlans();
+    if (page === 'profilePage')   renderUserProfile();
 
     setupRealtime();
     loadNotifications();
-};
+}
+
+// script.js бүрэн ажилласны дараа (доор const-оор зарласан функцууд бэлэн болсон үед) эхэлнэ
+document.addEventListener('DOMContentLoaded', initApp);
 
 // ===== REALTIME =====
 // Нэвтрэх/гарах бүрт дахин дуудна — өмнө нь зөвхөн хуудас ачаалахад үүсдэг байсан тул
@@ -150,13 +158,16 @@ function setupRealtime() {
             async (payload) => {
                 const updated = payload.new;
                 if (!updated || !currentUser) return;
-                const wasVip = isVipActive(currentUser);
-                currentUser.vipExpires   = updated.vipExpires   ?? currentUser.vipExpires;
+                const wasVip    = isVipActive(currentUser);
+                const wasNemeh = isNemehActive(currentUser);
+                currentUser.vipExpires    = updated.vipExpires    ?? currentUser.vipExpires;
+                currentUser.nemehExpires = updated.nemehExpires ?? currentUser.nemehExpires;
                 currentUser.role         = updated.role         ?? currentUser.role;
                 currentUser.rentedMovies = updated.rentedMovies ?? currentUser.rentedMovies;
                 sessionStorage.setItem('nova_current_user', JSON.stringify(currentUser));
                 checkAuthUI();
                 if (!wasVip && isVipActive(currentUser)) showToast('🎉 VIP эрх амжилттай нээгдлээ!');
+                if (!wasNemeh && isNemehActive(currentUser)) showToast('🔥 Нэмэх 18 эрх амжилттай нээгдлээ!');
                 loadNotifications();
                 // Хэрэглэгч кино хуудсанд байвал товчуудыг шинэчилнэ
                 if (currentSelectedMovieId) {
@@ -211,7 +222,7 @@ function setupRealtime() {
 }
 
 // ===== НҮҮР ХУУДАС =====
-// Дараалал: 1 том баннер → 2 Үргэлжлүүлэн үзэх → 3 Шинэ → 4 зар → 5 Trending (TOP 10) → 6 AI → 7 Орчин үеийн → 8 Түүхэн
+// Дараалал: 1 том баннер → 2 Үргэлжлүүлэн үзэх → 3 Шинэ → 4 зар → 5 Trending (TOP 10) → 6 Нэмэх 18 → 7 AI → 8 Орчин үеийн → 9 Түүхэн
 
 // Админы оруулсан баннерууд (supabase: banners). Хүснэгт байхгүй бол хоосон — hero нь кинонуудаас бүрдэнэ.
 let banners = [];
@@ -227,13 +238,83 @@ async function loadBanners() {
     banners = data || [];
 }
 
+// ── 0. Сугалаа ───────────────────────────────────────────────────
+// Нүүр болон VIP хуудсанд ([data-promo]) нэг загвараар гарна. Сугалааны өдөр хүртэл тоолно,
+// тэр өдөр "Өнөөдөр LIVE", маргааш нь хоёр хуудаснаас алга болно.
+const PROMO_DRAW_AT = new Date('2026-12-30T00:00:00+08:00');
+const PROMO_HIDE_AT = new Date(PROMO_DRAW_AT.getTime() + 24 * 60 * 60 * 1000);
+let promoTimer = null;
+
+// withCta — "VIP эрх авч оролцох" товчтой эсэх (VIP хуудсанд хэрэггүй)
+function promoHtml(withCta) {
+    // "Facebook пэйж" — config.js-ийн FACEBOOK_URL руу орно (хоосон бол энгийн текст)
+    let fb   = typeof FACEBOOK_URL !== 'undefined' ? safeUrl(FACEBOOK_URL) : '';
+    let href = fb && fb !== '#' ? ` href="${escapeHtml(fb)}"` : '';
+    let cd   = (unit, label) => `<div class="promo-cd"><b data-unit="${unit}">00</b><small>${label}</small></div>`;
+    return `
+        <div class="promo-inner">
+            <!-- Зүүн: юу, хэн, хэзээ, хаана -->
+            <div class="promo-main">
+                <span class="promo-eyebrow"><i class="fas fa-ticket"></i> Сугалаа</span>
+                <div class="promo-title">10 азтанд <span class="promo-prize">100,000₮</span></div>
+                <ul class="promo-info">
+                    <li><i class="fas fa-crown"></i><span>Оролцогч: <strong>VIP эрхтэй хүн бүр</strong></span></li>
+                    <li><i class="fas fa-calendar-alt"></i><span>Сугалааны өдөр: <strong>12-р сарын 30</strong></span></li>
+                    <li><i class="fab fa-facebook-f promo-fb-icon"></i><span><a class="promo-fb"${href} target="_blank" rel="noopener noreferrer">Facebook пэйж</a> дээр <span class="promo-live">LIVE</span> тодруулна</span></li>
+                </ul>
+            </div>
+            <!-- Баруун: тоолуур + товч (тодрох өдөр тоолуурын оронд мэдэгдэл гарна) -->
+            <div class="promo-action">
+                <div class="promo-timer">
+                    <div class="promo-cd-label">Сугалаа хүртэл</div>
+                    <div class="promo-countdown">
+                        ${cd('d', 'Өдөр')}<span class="promo-colon">:</span>${cd('h', 'Цаг')}<span class="promo-colon">:</span>${cd('m', 'Мин')}<span class="promo-colon">:</span>${cd('s', 'Сек')}
+                    </div>
+                </div>
+                ${withCta ? `<button class="promo-btn" onclick="showPage('vipPage')"><i class="fas fa-crown"></i> VIP эрх авч оролцох <i class="fas fa-arrow-right promo-btn-arrow"></i></button>` : ''}
+            </div>
+        </div>`;
+}
+
+document.querySelectorAll('[data-promo]').forEach(el => { el.innerHTML = promoHtml(el.dataset.promo === 'cta'); });
+
+function tickPromoCountdown() {
+    let promos = document.querySelectorAll('[data-promo]');
+    let now    = Date.now();
+    if (!promos.length || now >= PROMO_HIDE_AT) {
+        promos.forEach(el => el.remove());
+        return clearInterval(promoTimer);
+    }
+
+    let left = PROMO_DRAW_AT - now;
+    if (left <= 0) {
+        document.querySelectorAll('.promo-timer:not(.today)').forEach(t => {
+            t.classList.add('today');
+            t.innerHTML = '<div class="promo-today"><i class="fas fa-ticket"></i> Сугалаа өнөөдөр Facebook LIVE-аар!</div>';
+        });
+        return;
+    }
+
+    let s = Math.floor(left / 1000);
+    let parts = { d: Math.floor(s / 86400), h: Math.floor(s / 3600) % 24, m: Math.floor(s / 60) % 60, s: s % 60 };
+    document.querySelectorAll('.promo-cd b[data-unit]').forEach(b => {
+        b.textContent = String(parts[b.dataset.unit]).padStart(2, '0');
+    });
+}
+tickPromoCountdown();
+promoTimer = setInterval(tickPromoCountdown, 1000);
+
 // ── 1. Том баннер (hero) ─────────────────────────────────────────
+// Түр нуусан — дахин харуулах бол true болгоно (админы баннерууд DB-д хэвээр хадгалагдана)
+const HERO_BANNER_ON = false;
+if (!HERO_BANNER_ON) document.getElementById('homeCarousel')?.remove(); // ачаалах үед хоосон хайрцаг харагдахгүй
 let carouselIndex = 0;
 let carouselAutoTimer = null;
 let heroSlides = [];
 
 function renderCarousel() {
     let hero   = document.getElementById('homeCarousel');
+    if (!HERO_BANNER_ON) { hero?.remove(); return; }
     let track  = document.getElementById('carouselTrack');
     let dotsEl = document.getElementById('carouselDots');
     if (!hero || !track || !dotsEl) return;
@@ -257,7 +338,8 @@ function renderCarousel() {
                 <div class="hero-info">
                     <h2 class="hero-title">${escapeHtml(m.title)}</h2>
                     <div class="hero-meta">
-                        <span class="hero-tag ${m.price === 0 ? 'free' : ''}">${m.price === 0 ? 'Үнэгүй' : 'VIP'}</span>
+                        ${isNemehMovie(m) ? '<span class="hero-tag n18">18+</span>'
+                            : `<span class="hero-tag ${m.price === 0 ? 'free' : ''}">${m.price === 0 ? 'Үнэгүй' : 'VIP'}</span>`}
                         ${meta.join('<span class="hero-sep"></span>')}
                     </div>
                 </div>`;
@@ -385,9 +467,15 @@ async function resumeMovie(id) {
 }
 
 // ── Картууд ─────────────────────────────────────────────────────
+// Картын шошго: Нэмэх 18 → "18+", үнэгүй → "Үнэгүй", бусад → "VIP"
+function hcBadge(m) {
+    if (isNemehMovie(m)) return '<span class="hc-badge n18">18+</span>';
+    return m.price === 0 ? '<span class="hc-badge free">Үнэгүй</span>' : '<span class="hc-badge">VIP</span>';
+}
+
 function homeCard(m, opts = {}) {
     let cover = attrUrl(m.cover || 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=300');
-    let badge = m.price === 0 ? '<span class="hc-badge free">Үнэгүй</span>' : '<span class="hc-badge">VIP</span>';
+    let badge = hcBadge(m);
     let label = opts.label || '';
     let bar   = opts.progress != null
         ? `<span class="hc-progress"><span style="width:${Math.min(100, Math.max(3, opts.progress))}%"></span></span>` : '';
@@ -415,7 +503,7 @@ function trendCard(m, rank) {
         <div class="hc-card hc-trend" style="--tint:${tint}" onclick="showMovieProfile(${m.id})">
             <div class="hc-cover">
                 <img src="${cover}" alt="${escapeHtml(m.title)}" loading="lazy" draggable="false">
-                ${m.price === 0 ? '<span class="hc-badge free">Үнэгүй</span>' : '<span class="hc-badge">VIP</span>'}
+                ${hcBadge(m)}
                 <span class="hc-rank">TOP ${rank}</span>
             </div>
             <div class="hc-trend-info">
@@ -458,9 +546,16 @@ function openCategory(cat) {
 }
 
 // Admin үйлдлийн дараа олон удаа дуудагддаг тул debounce ашиглана
+// Эхний өгөгдөл ирэх хүртэлх "сүүдэр" мөрүүд — жинхэнэ карттай ижил хэмжээтэй тул хуудас үсрэхгүй
+function homeSkeletonHtml() {
+    let cards = '<div class="hc-card sk-card"><div class="hc-cover sk"></div><div class="sk sk-line"></div></div>'.repeat(8);
+    return `<div class="home-sec"><div class="home-sec-head"><div class="sk sk-title"></div></div><div class="home-row">${cards}</div></div>`.repeat(3);
+}
+
 const renderHomeMovies = debounce(function _renderHomeMovies() {
     let box = document.getElementById('homeSections');
     if (!box) return;
+    if (!initialDataLoaded) { box.innerHTML = homeSkeletonHtml(); return; }
     let html = '';
 
     // 2. Үргэлжлүүлэн үзэх
@@ -486,8 +581,8 @@ const renderHomeMovies = debounce(function _renderHomeMovies() {
     let trending = visibleMovies().sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, 10);
     if (trending.length) html += homeSection('Trending', trending.map((m, i) => trendCard(m, i + 1)).join(''));
 
-    // 6-8. Төрлүүд
-    [['ai', 'AI'], ['modern', 'Орчин үеийн'], ['historical', 'Түүхэн']].forEach(([cat, title]) => {
+    // 6-9. Төрлүүд — Нэмэх 18 нь Trending-ийн яг доор
+    [['nemeh', 'Нэмэх 18'], ['ai', 'AI'], ['modern', 'Орчин үеийн'], ['historical', 'Түүхэн']].forEach(([cat, title]) => {
         let list = visibleMovies().filter(m => m.category === cat).sort((a, b) => (b.id || 0) - (a.id || 0)).slice(0, 15);
         if (list.length) html += homeSection(title, list.map(m => homeCard(m)).join(''), `openCategory('${cat}')`);
     });
@@ -500,7 +595,7 @@ const renderHomeMovies = debounce(function _renderHomeMovies() {
 const searchMoviesHome = debounce(async function () {
     let val      = document.getElementById('mainMovieSearchInput').value.trim();
     let results  = document.getElementById('homeSearchResults');
-    let sections = [document.getElementById('homeCarousel'), document.getElementById('homeSections')];
+    let sections = [document.getElementById('homePromo'), document.getElementById('homeCarousel'), document.getElementById('homeSections')];
 
     // Хоосон бол анхны байдалд буцаана
     if (!val) {
@@ -548,7 +643,8 @@ function renderRecommendedMovies(currentId) {
     // Жижиг poster картууд — хажуу тийш гүйлгэнэ
     container.innerHTML = recs.map(m => {
         let cover = attrUrl(m.cover || 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=300');
-        let price = m.price === 0
+        let price = isNemehMovie(m) ? '<span class="rec-card-tag n18">18+</span>'
+            : m.price === 0
             ? '<span class="rec-card-tag free">Үнэгүй</span>'
             : `<span class="rec-card-tag">${m.price.toLocaleString()} ₮</span>`;
         return `
@@ -821,7 +917,7 @@ function goHome() {
     if (input && input.value) {
         input.value = '';
         document.getElementById('homeSearchResults').classList.add('hidden');
-        ['homeCarousel', 'homeSections'].forEach(id => document.getElementById(id)?.classList.remove('hidden'));
+        ['homePromo', 'homeCarousel', 'homeSections'].forEach(id => document.getElementById(id)?.classList.remove('hidden'));
     }
     closeHeaderSearch();
     showPage('homePage');
@@ -1147,7 +1243,8 @@ function showToast(message, type = 'success') {
 
 // ===== КИНО КАРТ =====
 function createMovieCard(m) {
-    let badge = m.price > 0
+    let badge = isNemehMovie(m) ? '<div class="badge-vip-card n18">18+</div>'
+        : m.price > 0
         ? `<div class="badge-vip-card">${m.price.toLocaleString()} ₮</div>`
         : `<div class="badge-vip-card" style="background:#00c388;">Үнэгүй</div>`;
     let cover = attrUrl(m.cover || 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=400');
@@ -1171,8 +1268,8 @@ function movieGenres(m) {
 }
 
 // Киноны төрөл (movies.category). web/drama нь хуучин өгөгдөл — засах хүртэл зөвхөн "Бүгд"-д харагдана.
-const CATEGORY_LABELS = { modern: 'Орчин үеийн', historical: 'Түүхэн', ai: 'AI', web: 'Вэбтун', drama: 'Цуврал' };
-const CATEGORY_FILTERS = ['modern', 'historical', 'ai'];
+const CATEGORY_LABELS = { modern: 'Орчин үеийн', historical: 'Түүхэн', ai: 'AI', nemeh: 'Нэмэх 18', web: 'Вэбтун', drama: 'Цуврал' };
+const CATEGORY_FILTERS = ['modern', 'historical', 'ai', 'nemeh'];
 
 function categoryLabel(cat) {
     return CATEGORY_LABELS[cat] || cat || '';
@@ -1182,7 +1279,7 @@ function movieMatchesCategory(m, cat) {
     return cat === 'all' || m.category === cat;
 }
 
-// Бүгд | Орчин үеийн | Түүхэн | AI
+// Бүгд | Орчин үеийн | Түүхэн | AI | Нэмэх 18
 function renderCategoryFilters() {
     let box = document.getElementById('categoryFilters');
     if (!box) return;
@@ -1392,10 +1489,10 @@ function playFirstEpisode() {
         let first = episodes[0];
         return playEpisode(first.num, first.file, first.title || `${first.num}-р анги`);
     }
-    if (m.price > 0 && !currentUser) return openModal('loginModal');
+    if ((m.price > 0 || isNemehMovie(m)) && !currentUser) return openModal('loginModal');
     if (!hasMovieAccess(m)) {
         document.getElementById('movieActionButtonsContainer').scrollIntoView({ behavior: 'smooth', block: 'center' });
-        return showToast('Үзэхийн тулд VIP авах эсвэл түрээслэнэ үү.', 'error');
+        return showToast(isNemehMovie(m) ? 'Үзэхийн тулд Нэмэх 18 багц авна уу.' : 'Үзэхийн тулд VIP авах эсвэл түрээслэнэ үү.', 'error');
     }
     showToast('Анги одоогоор оруулаагүй байна.', 'error');
 }
@@ -1414,6 +1511,20 @@ function markViewedThisSession(movieId) {
 function isVipActive(user) {
     if (!user || !user.vipExpires) return false;
     return Number(new Date(user.vipExpires)) > Date.now();
+}
+
+// "Нэмэх 18" багц — VIP-ээс тусдаа (profile.nemehExpires)
+function isNemehActive(user) {
+    if (!user || !user.nemehExpires) return false;
+    return Number(new Date(user.nemehExpires)) > Date.now();
+}
+
+function isNemehMovie(m) {
+    return m?.category === 'nemeh';
+}
+
+function daysLeftUntil(expires) {
+    return Math.ceil((new Date(expires) - Date.now()) / (1000 * 60 * 60 * 24));
 }
 
 // 🔍 Admin debug хэрэгсэл — browser console-д дуудах: debugVipStatus()
@@ -1440,7 +1551,11 @@ window.debugVipStatus = async function() {
 
 // Үзэх эрхтэй (үнэгүй / VIP / түрээсэлсэн / staff) бол нэг урт "▶ Үзэх" товч,
 // эрхгүй бол хоёр тусдаа том товч: [🔑 үнэ — Түрээслэх] [👑 VIP]
+// Нэмэх 18 кинонд үнэ/VIP/түрээс хамаарахгүй — зөвхөн Нэмэх 18 багц (server: get_movie_episodes)
 function hasMovieAccess(m) {
+    if (isNemehMovie(m)) {
+        return !!currentUser && (isNemehActive(currentUser) || ['admin', 'moderator'].includes(currentUser.role));
+    }
     if (m.price === 0) return true;
     if (!currentUser) return false;
     return isVipActive(currentUser)
@@ -1457,6 +1572,15 @@ function renderMovieActionButtons(m) {
         // Нэг ангитай кинонд "Бүх ангиуд" жагсаалт хэрэггүй — "▶ Үзэх" товч шууд тоглуулна
         if (epBlock) epBlock.classList.toggle('hidden', (m.episodes || []).length <= 1);
         renderEpisodesList(m.episodes);
+        return;
+    }
+
+    if (isNemehMovie(m)) {
+        container.innerHTML = `
+            <button class="mp-big-btn mp-btn-n18" onclick="openNemehPlan()">
+                <i class="fas fa-fire"></i> Нэмэх 18 багц авах <span class="mp-btn-sub">${NEMEH_PLAN.price.toLocaleString()} ₮ / сар</span>
+            </button>`;
+        if (epBlock) epBlock.classList.add('hidden');
         return;
     }
 
@@ -1765,6 +1889,22 @@ function getVipDays(code) {
     return VIP_PLANS.find(p => p.code === code)?.days || 30;
 }
 
+// "Нэмэх 18" — VIP-ээс тусдаа сарын багц. Зөвхөн энэ багцтай хүн Нэмэх 18 ангиллын кино үзнэ.
+// Үнэ supabase/security.sql-ийн validate_payment_request-тэй ижил байх ёстой.
+const NEMEH_PLAN = { code: 'N18-1M', title: 'Нэмэх 18 · 1 сар', days: 30, price: 5000, icon: 'fa-fire', paymentType: 'NEMEH' };
+
+function findPlan(code) {
+    return code === NEMEH_PLAN.code ? NEMEH_PLAN : VIP_PLANS.find(p => p.code === code);
+}
+
+// Кино хуудаснаас — VIP хуудсанд Нэмэх 18-ийг сонгосон байдлаар нээнэ
+function openNemehPlan() {
+    selectedVipCode = NEMEH_PLAN.code;
+    showPage('vipPage');
+    // showPage дээш гүйлгэдэг тул дараагийн frame-д карт руу гүйлгэнэ
+    requestAnimationFrame(() => document.querySelector('.vip-plan.n18')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+}
+
 let selectedVipCode = 'VIP-3M';
 
 // Сарын багцтай харьцуулсан хямдрал (%)
@@ -1811,8 +1951,30 @@ function renderVipPlans() {
                 </div>
                 <span class="vip-plan-radio"></span>
             </button>`;
-    }).join('');
+    }).join('') + nemehPlanHtml();
     updateVipCheckoutBar();
+}
+
+// Улаан хүрээтэй тусдаа карт — идэвхтэй бол үлдсэн хоногийг харуулна
+function nemehPlanHtml() {
+    let p = NEMEH_PLAN;
+    let sub = currentUser && isNemehActive(currentUser)
+        ? `<span class="vip-n18-left">Таны эрх: ${daysLeftUntil(currentUser.nemehExpires)} хоног үлдсэн</span>`
+        : `${p.days} хоногийн эрх · зөвхөн Нэмэх 18 кино`;
+    return `
+        <div class="vip-section-label vip-n18-label"><i class="fas fa-fire"></i> Тусдаа багц — VIP-д ороогүй</div>
+        <button class="vip-plan n18 ${p.code === selectedVipCode ? 'selected' : ''}" onclick="selectVipPlan('${p.code}')">
+            <div class="vip-plan-icon"><i class="fas ${p.icon}"></i></div>
+            <div class="vip-plan-info">
+                <div class="vip-plan-title"><span>Нэмэх 18</span><span class="vip-tag-n18">18+</span></div>
+                <div class="vip-plan-sub">${sub}</div>
+            </div>
+            <div class="vip-plan-pricebox">
+                <div class="vip-plan-price">₮${p.price.toLocaleString()}</div>
+                <div class="vip-plan-perday">Сард</div>
+            </div>
+            <span class="vip-plan-radio"></span>
+        </button>`;
 }
 
 function selectVipPlan(code) {
@@ -1821,8 +1983,9 @@ function selectVipPlan(code) {
 }
 
 function updateVipCheckoutBar() {
-    let p = VIP_PLANS.find(pl => pl.code === selectedVipCode);
+    let p = findPlan(selectedVipCode);
     if (!p) return;
+    document.querySelector('.vip-checkout')?.classList.toggle('n18', p === NEMEH_PLAN);
     document.getElementById('vipSelectedTitle').innerText = p.title;
     document.getElementById('vipSelectedPrice').innerText = `₮${p.price.toLocaleString()}`;
     document.getElementById('vipSelectedDays').innerText  = p.lifetime ? 'Хугацаагүй' : `${p.days} хоног`;
@@ -1830,8 +1993,8 @@ function updateVipCheckoutBar() {
 }
 
 function continueVipPurchase() {
-    let p = VIP_PLANS.find(pl => pl.code === selectedVipCode);
-    if (p) buyVipPackageAction(p.title, p.price, p.code);
+    let p = findPlan(selectedVipCode);
+    if (p) buyVipPackageAction(p);
 }
 
 let activePaymentType = null;
@@ -1843,19 +2006,35 @@ function setPaymentModalTitle(icon, text) {
     document.getElementById('payTitleText').innerText = text;
 }
 
-function buyVipPackageAction(name, price, code) {
+// Хүлээгдэж буй ижил төлбөрийн хүсэлт — VIP / Нэмэх 18 бол аль ч багц, түрээс бол тухайн кино.
+// Server (validate_payment_request) мөн хориглоно; энд мөнгө шилжүүлэхээс өмнө анхааруулна.
+function findPendingPayment(paymentType, code) {
+    return myNotifications.find(n => n.status === 'pending' && n.paymentType === paymentType
+        && (paymentType !== 'RENT' || n.code === code));
+}
+
+function pendingPaymentMessage(paymentType) {
+    if (paymentType === 'VIP')    return 'Таны VIP хүсэлт хүлээгдэж байна. Админ шалгаж эрхийг нээнэ.';
+    if (paymentType === 'NEMEH') return 'Таны Нэмэх 18 хүсэлт хүлээгдэж байна. Админ шалгаж эрхийг нээнэ.';
+    return 'Энэ кинонд илгээсэн хүсэлт тань хүлээгдэж байна. Админ шалгаж эрхийг нээнэ.';
+}
+
+function buyVipPackageAction(plan) {
     if (!currentUser) return openModal('loginModal');
-    activePaymentType = 'VIP';
-    pendingCode   = code;
-    pendingAmount = price;
-    setPaymentModalTitle('crown', 'Багц авах');
-    document.getElementById('payAmount').innerText = `${price.toLocaleString()} ₮`;
-    document.getElementById('payDetail').innerText = `${vipPayRef(code)}-${currentUser.phone}`;
+    let type = plan.paymentType || 'VIP';
+    if (findPendingPayment(type)) return showToast(pendingPaymentMessage(type), 'error');
+    activePaymentType = type;
+    pendingCode   = plan.code;
+    pendingAmount = plan.price;
+    setPaymentModalTitle('crown', type === 'NEMEH' ? 'Нэмэх 18 багц авах' : 'Багц авах');
+    document.getElementById('payAmount').innerText = `${plan.price.toLocaleString()} ₮`;
+    document.getElementById('payDetail').innerText = `${vipPayRef(plan.code)}-${currentUser.phone}`;
     openModal('paymentModal');
 }
 
 function rentMovieDirect(movieCode, price) {
     if (!currentUser) return openModal('loginModal');
+    if (findPendingPayment('RENT', movieCode)) return showToast(pendingPaymentMessage('RENT'), 'error');
     activePaymentType = 'RENT';
     pendingCode   = movieCode;
     pendingAmount = price;
@@ -1873,8 +2052,15 @@ function copyText(elementId) {
         .catch(() => showToast('Хуулж чадсангүй.', 'error'));
 }
 
+let paymentSubmitting = false;
+
 async function confirmPaymentSubmit() {
     if (!currentUser) return openModal('loginModal');
+    if (paymentSubmitting) return; // давхар дарахад 2 хүсэлт явуулахгүй
+    if (findPendingPayment(activePaymentType, pendingCode)) {
+        closeModal('paymentModal');
+        return showToast(pendingPaymentMessage(activePaymentType), 'error');
+    }
     // amount, userEmail/Name/Phone-ийг server trigger (validate_payment_request) дахин тооцоолно
     let newRequest = {
         type: 'PAYMENT',
@@ -1885,15 +2071,32 @@ async function confirmPaymentSubmit() {
         status: 'pending', createdAt: new Date().toISOString()
     };
 
+    paymentSubmitting = true;
+    let submitBtn = document.getElementById('paySubmitBtn');
+    if (submitBtn) submitBtn.disabled = true;
+
     // Insert амжилтгүй бол "илгээгдлээ" гэж хэлэхгүй — хэрэглэгч мөнгө шилжүүлсэн байж болно
     const { data: inserted, error } = await supabaseClient
         .from('requests').insert({ ...newRequest }).select().single();
+
+    paymentSubmitting = false;
+    if (submitBtn) submitBtn.disabled = false;
+
     if (error || !inserted) {
         console.error('Supabase request insert алдаа:', error);
+        // Өмнөх хүсэлт нь өөр төхөөрөмж/табаас илгээгдсэн байж болно — шинэ алдаа биш
+        if (/DUPLICATE_PENDING|ALREADY_RENTED/.test(error?.message || '')) {
+            closeModal('paymentModal');
+            loadNotifications();
+            return showToast(/ALREADY_RENTED/.test(error.message)
+                ? 'Энэ кино таны түрээсэлсэн жагсаалтад аль хэдийн байна.'
+                : pendingPaymentMessage(activePaymentType), 'error');
+        }
         return showToast('Хүсэлт илгээж чадсангүй. Дахин оролдоно уу! ' + (error?.message || ''), 'error');
     }
 
     requests.push(inserted);
+    myNotifications.unshift(inserted); // loadNotifications дуусахаас өмнө дахин илгээхийг хориглоно
 
     closeModal('paymentModal');
     updateRequestBadge();
@@ -1920,18 +2123,17 @@ function renderUserProfile() {
     document.getElementById('profileNameField').innerText = currentUser.name;
     document.getElementById('profileMainImg').src = currentUser.avatar || 'https://cdn-icons-png.flaticon.com/512/3135/3135715.png';
 
-    // "Таны эрх: 28 хоног" эсвэл "Эрх байхгүй" (дарахад VIP хуудас)
-    let access = document.getElementById('profileAccess');
-    if (isVipActive(currentUser)) {
-        let daysLeft = Math.ceil((new Date(currentUser.vipExpires) - Date.now()) / (1000 * 60 * 60 * 24));
-        access.innerHTML = `Таны эрх: <strong>${daysLeft > 9999 ? 'Хязгааргүй' : `${daysLeft} хоног`}</strong>`;
-        access.classList.add('active');
-        access.onclick = null;
-    } else {
-        access.innerHTML = 'Эрх байхгүй <span class="pf-access-link">VIP авах ›</span>';
-        access.classList.remove('active');
-        access.onclick = () => showPage('vipPage');
-    }
+    // VIP, Нэмэх 18 — тус бүр үлдсэн хоногтой; эрхгүй бол дарахад VIP хуудас (тухайн багц сонгогдсон)
+    let access  = document.getElementById('profileAccess');
+    let vipDays = isVipActive(currentUser) ? daysLeftUntil(currentUser.vipExpires) : 0;
+    let n18Days = isNemehActive(currentUser) ? daysLeftUntil(currentUser.nemehExpires) : 0;
+    access.innerHTML = `
+        <button class="pf-chip ${vipDays ? 'on' : ''}" ${vipDays ? 'disabled' : `onclick="selectedVipCode='VIP-3M';showPage('vipPage')"`}>
+            <i class="fas fa-crown"></i> VIP · ${vipDays ? `<strong>${vipDays > 9999 ? 'Хязгааргүй' : `${vipDays} хоног`}</strong>` : '<span>авах ›</span>'}
+        </button>
+        <button class="pf-chip n18 ${n18Days ? 'on' : ''}" ${n18Days ? 'disabled' : 'onclick="openNemehPlan()"'}>
+            <i class="fas fa-fire"></i> Нэмэх 18 · ${n18Days ? `<strong>${n18Days} хоног</strong>` : '<span>авах ›</span>'}
+        </button>`;
 
     Object.values(PROFILE_LISTS).forEach(l => renderProfileRow(l.rowId, l.get(), l.empty));
 }
@@ -1968,7 +2170,7 @@ function openProfileList(key) {
         : list.map(m => {
             let cover = attrUrl(m.cover || 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=200');
             let meta = [categoryLabel(m.category)];
-            meta.push(m.price === 0 ? 'Үнэгүй' : `${m.price.toLocaleString()} ₮`);
+            if (!isNemehMovie(m)) meta.push(m.price === 0 ? 'Үнэгүй' : `${m.price.toLocaleString()} ₮`);
             return `
                 <div class="pl-item" onclick="showMovieProfile(${m.id})">
                     <img class="pl-thumb" src="${cover}" alt="${escapeHtml(m.title)}" loading="lazy">
@@ -2456,6 +2658,25 @@ function emailVipApproved(user, vipLabel, expiryDate) {
     );
 }
 
+/** Нэмэх 18 идэвхжсэн мэдэгдэл */
+function emailNemehApproved(user, expiryDate) {
+    sendEmail(
+        user.email,
+        '🔥 GoyKino — Нэмэх 18 эрх идэвхжлээ!',
+        `<div style="font-family:sans-serif;background:#03071b;color:#f5f7fb;padding:32px;border-radius:12px;">
+            <h2 style="color:#ff5a64;">🔥 Нэмэх 18 эрх идэвхжлээ, ${escapeHtml(user.name)}!</h2>
+            <p style="color:#717d92;line-height:1.6;margin-top:12px;">
+                Та одоо Нэмэх 18 ангиллын бүх киног үзэх боломжтой.<br>
+                Дуусах хугацаа: <strong style="color:#ff5a64;">${escapeHtml(expiryDate)}</strong>
+            </p>
+            <a href="${SITE_URL}" style="display:inline-block;margin-top:20px;background:#e5303a;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;">
+                Кино үзэх →
+            </a>
+            <p style="color:#2a3045;font-size:12px;margin-top:24px;">GoyKino · Монголын кино платформ</p>
+        </div>`
+    );
+}
+
 /** Түрээс нээгдсэн мэдэгдэл */
 function emailRentApproved(user, movieTitle) {
     sendEmail(
@@ -2921,7 +3142,7 @@ async function renderAdminUsersTable(page = 0) {
                     <div class="au-info">
                         <div class="au-name">${escapeHtml(u.name || 'Нэргүй')} ${role}</div>
                         <div class="au-sub">${escapeHtml(u.email || '')}${u.phone ? ' · ' + escapeHtml(u.phone) : ''}</div>
-                        ${vip}${(u.rentedMovies || []).length ? `<span class="au-rented"><i class="fas fa-film"></i> ${u.rentedMovies.length} кино</span>` : ''}
+                        ${vip}${isNemehActive(u) ? `<span class="au-vip n18">Нэмэх 18 · ${daysLeftUntil(u.nemehExpires)} хоног</span>` : ''}${(u.rentedMovies || []).length ? `<span class="au-rented"><i class="fas fa-film"></i> ${u.rentedMovies.length} кино</span>` : ''}
                     </div>
                     <div class="au-actions">
                         <div class="au-gift">
@@ -3023,7 +3244,7 @@ function renderAdminRequests() {
                 <div class="request-card" style="border-left:4px solid var(--vip-color);">
                     <div class="request-header">
                         <strong>💰 ТӨЛБӨРИЙН ХҮСЭЛТ</strong>
-                        <span class="badge" style="background:#1c2031;color:#fff;">${escapeHtml(r.paymentType || 'PAYMENT')}</span>
+                        <span class="badge" style="background:#1c2031;color:#fff;">${escapeHtml(r.paymentType === 'NEMEH' ? 'Нэмэх 18' : (r.paymentType || 'PAYMENT'))}</span>
                     </div>
                     <p>Хэрэглэгч: <strong>${escapeHtml(r.userName)}</strong> (Утас: ${escapeHtml(r.userPhone)})</p>
                     <p>Код: <strong>${escapeHtml(r.paymentType === 'VIP' ? vipPayRef(r.code) : r.code)}</strong> · Дүн: <strong style="color:#00c388;">${r.amount?.toLocaleString()} ₮</strong></p>
@@ -3140,6 +3361,15 @@ async function grantPaymentToUser(user, req) {
         if (error) return error;
         user.vipExpires = newExpiry;
         emailVipApproved(user, req.code, new Date(newExpiry).toLocaleDateString('mn-MN'));
+    } else if (req.paymentType === 'NEMEH') {
+        let currentMs = user.nemehExpires ? Number(new Date(user.nemehExpires)) : 0;
+        let base      = currentMs > Date.now() ? currentMs : Date.now();
+        let newExpiry = new Date(base + NEMEH_PLAN.days * 24 * 60 * 60 * 1000).toISOString();
+        const { error } = await supabaseClient.from('profile')
+            .update({ nemehExpires: newExpiry }).eq('id', user.id);
+        if (error) return error;
+        user.nemehExpires = newExpiry;
+        emailNemehApproved(user, new Date(newExpiry).toLocaleDateString('mn-MN'));
     } else if (req.paymentType === 'RENT') {
         let rentedMovies = user.rentedMovies || [];
         if (!rentedMovies.includes(req.code)) {
@@ -3177,8 +3407,9 @@ async function approveRequest(reqId) {
 
     // Approve хийж буй admin нь тухайн хэрэглэгч өөрөө бол local state шинэчилнэ
     if (currentUser && currentUser.id === freshUser.id) {
-        currentUser.vipExpires   = freshUser.vipExpires;
-        currentUser.rentedMovies = freshUser.rentedMovies;
+        currentUser.vipExpires    = freshUser.vipExpires;
+        currentUser.nemehExpires = freshUser.nemehExpires;
+        currentUser.rentedMovies  = freshUser.rentedMovies;
         sessionStorage.setItem('nova_current_user', JSON.stringify(currentUser));
         checkAuthUI();
         renderUserProfile();
@@ -3363,9 +3594,9 @@ function renderNotifications() {
 
     items += myNotifications.map(n => {
         let st    = NOTIF_STATUS[n.status] || NOTIF_STATUS.pending;
-        let label = n.paymentType === 'VIP'
-            ? (VIP_PACKAGE_LABELS[n.code] || n.code)
-            : `"${movies.find(m => m.code === n.code)?.title || n.code}" түрээс`;
+        let label = n.paymentType === 'VIP'    ? (VIP_PACKAGE_LABELS[n.code] || n.code)
+                  : n.paymentType === 'NEMEH' ? NEMEH_PLAN.title
+                  : `"${movies.find(m => m.code === n.code)?.title || n.code}" түрээс`;
         let isNew = seen[n.id] !== n.status;
         return `
             <div class="notif-item ${isNew ? 'unread' : ''}">
@@ -3419,6 +3650,30 @@ async function loadPendingRequests() {
 }
 
 async function loadInitialDataFromSupabase() {
+    // Кино болон нэвтэрсэн хэрэглэгчийн профайлыг зэрэг татна (нэг нэгээр хүлээхгүй)
+    await Promise.all([loadFirstMoviesPage(), loadSessionUser()]);
+    await Promise.all([loadPendingRequests(), loadBanners()]); // хүсэлтүүд — role хэрэгтэй тул профайлын дараа
+
+    // ЗАСАЛ 4: renderAllMoviesPage() энд дуудахгүй — showPage('allMoviesPage') дуудахад л render хийнэ
+    // Давхар render гарахаас сэргийлнэ
+    initialDataLoaded = true;
+    renderHomeMovies();
+    updateRequestBadge();
+}
+
+// Session байвал профайлыг серверээс шинээр уншина (sessionStorage хуучирсан байж болно)
+async function loadSessionUser() {
+    const { data: { session } } = await supabaseClient.auth.getSession();
+    if (!session) return;
+    const { data: profile } = await supabaseClient
+        .from('profile').select('*').eq('id', session.user.id).single();
+    if (profile) {
+        currentUser = profile;
+        sessionStorage.setItem('nova_current_user', JSON.stringify(currentUser));
+    }
+}
+
+async function loadFirstMoviesPage() {
     // ЗАСАЛ 1+3: Бүх хэрэглэгч татахгүй, кино 100-аар хязгаарлах (pagination)
     // episodes-ийг эхэнд татахгүй — кино нээхэд л татна (lazy load)
     const fetchFirstPage = () => supabaseClient
@@ -3438,23 +3693,6 @@ async function loadInitialDataFromSupabase() {
         hasMoreMovies = moviesData.length === 100; // 100-аас цөөн ирвэл дараагийн хуудас байхгүй
         moviesPage = 0;
     }
-
-    // Зөвхөн нэвтэрсэн хэрэглэгчийн өөрийн мэдээллийг татах
-    if (currentUser) {
-        const { data: fresh, error: freshErr } = await supabaseClient
-            .from('profile').select('*').eq('id', currentUser.id).single();
-        if (!freshErr && fresh) {
-            currentUser = fresh;
-            sessionStorage.setItem('nova_current_user', JSON.stringify(currentUser));
-        }
-    }
-
-    await Promise.all([loadPendingRequests(), loadBanners()]);
-
-    // ЗАСАЛ 4: renderAllMoviesPage() энд дуудахгүй — showPage('allMoviesPage') дуудахад л render хийнэ
-    // Давхар render гарахаас сэргийлнэ
-    renderHomeMovies();
-    updateRequestBadge();
 }
 
 // ===== НЭМЭЛТ КИНО АЧААЛЛАХ (Load More) =====

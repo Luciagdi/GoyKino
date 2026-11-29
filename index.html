@@ -77,13 +77,16 @@
 
             <!-- НҮҮР ХУУДАС -->
             <section id="homePage" class="page-section">
+                <!-- 0. Сугалаа — script.js: promoHtml() дүүргэнэ, тодрох хүртэл тоолно (PROMO_DRAW_AT) -->
+                <div class="home-promo" id="homePromo" data-promo="cta"></div>
+
                 <!-- 1. Дээд талын том баннер — админ гараар оруулна (6 хүртэл), хуруугаар гүйлгэнэ -->
                 <div class="hero" id="homeCarousel">
                     <div class="hero-track" id="carouselTrack"></div>
                     <div class="hero-dots" id="carouselDots"></div>
                 </div>
 
-                <!-- 2-8. Үргэлжлүүлэн үзэх, Шинэ, зар, Trending, AI, Орчин үеийн, Түүхэн (script.js: renderHomeMovies) -->
+                <!-- 2-9. Үргэлжлүүлэн үзэх, Шинэ, зар, Trending, Нэмэх 18, AI, Орчин үеийн, Түүхэн (script.js: renderHomeMovies) -->
                 <div id="homeSections"></div>
 
                 <!-- Хайлтын үр дүн — хайлт хийх үед дээрх хэсгүүдийн оронд харагдана -->
@@ -110,18 +113,9 @@
                 <div class="page-head">
                     <button class="page-back" onclick="goBack()" aria-label="Буцах"><i class="lc" data-icon="chevron-left"></i></button>
                 </div>
-                    <!-- VIP танилцуулга — алтан туяатай, давуу талууд -->
-                    <div class="vip-hero">
-                        <div class="vip-hero-crown"><i class="lc" data-icon="crown"></i></div>
-                        <h2 class="vip-hero-title"><span>VIP</span> эрх</h2>
-                        <p class="vip-hero-sub">Бүх кинонд хязгааргүй нэвтэрч, дуртай газраасаа үзээрэй.</p>
-                        <div class="vip-perks">
-                            <div class="vip-perk"><i class="fas fa-film"></i><span>Бүх кино нээлттэй</span></div>
-                            <div class="vip-perk"><i class="fas fa-infinity"></i><span>Хязгааргүй үзэх</span></div>
-                            <div class="vip-perk"><i class="fas fa-mobile-alt"></i><span>Бүх төхөөрөмж</span></div>
-                        </div>
-                        <div class="vip-status hidden" id="vipStatus"></div>
-                    </div>
+                    <!-- Сугалааны мэдэгдэл (товчгүй — аль хэдийн VIP хуудсанд байна) + одоогийн VIP эрхийн үлдсэн хоног -->
+                    <div class="home-promo vip-promo" id="vipPromo" data-promo></div>
+                    <div class="vip-status hidden" id="vipStatus"></div>
 
                     <div class="vip-section-label">Багцууд</div>
                     <div class="vip-plan-list" id="vipPlanList"></div>
@@ -282,7 +276,7 @@
                             </div>
                             <div class="form-group"><label>Тайлбар</label><textarea id="modReqDesc" rows="3" placeholder="Энэхүү бүтээлийн тухай товч тайлбар..."></textarea></div>
                             <div class="form-group-row">
-                                <div class="form-group"><label>Төрөл</label><select id="modReqCategory"><option value="modern">Орчин үеийн</option><option value="historical">Түүхэн</option><option value="ai">AI</option></select></div>
+                                <div class="form-group"><label>Төрөл</label><select id="modReqCategory"><option value="modern">Орчин үеийн</option><option value="historical">Түүхэн</option><option value="ai">AI</option><option value="nemeh">Нэмэх 18</option></select></div>
                                 <div class="form-group"><label>Статус</label><select id="modReqStatus"><option value="Үргэлжилж байгаа">Үргэлжилж байгаа</option><option value="Дууссан">Дууссан</option></select></div>
                             </div>
                             <div class="form-group"><label>Үзэх үнэ (0 бол үнэгүй)</label><input type="number" id="modReqPrice" value="0"></div>
@@ -374,7 +368,7 @@
                                 <div class="form-group"><label>Үнэ (0 бол үнэгүй)</label><input type="number" id="admPrice" value="0"></div>
                             </div>
                             <div class="form-group-row">
-                                <div class="form-group"><label>Ангилал</label><select id="admCategory"><option value="modern">Орчин үеийн</option><option value="historical">Түүхэн</option><option value="ai">AI</option></select></div>
+                                <div class="form-group"><label>Ангилал</label><select id="admCategory"><option value="modern">Орчин үеийн</option><option value="historical">Түүхэн</option><option value="ai">AI</option><option value="nemeh">Нэмэх 18</option></select></div>
                                 <div class="form-group"><label>Статус</label><select id="admStatus"><option value="Үргэлжилж байгаа">Үргэлжилж байгаа</option><option value="Дууссан">Дууссан</option></select></div>
                             </div>
                             <!-- Кино хуудсанд нэрийн доор харагдана -->
@@ -505,6 +499,7 @@
                         <a href="#" onclick="openCategory('ai'); return false;">AI</a>
                         <a href="#" onclick="openCategory('modern'); return false;">Орчин үеийн</a>
                         <a href="#" onclick="openCategory('historical'); return false;">Түүхэн</a>
+                        <a href="#" onclick="openCategory('nemeh'); return false;">Нэмэх 18</a>
                     </div>
                 </div>
                 <div class="sf-bottom">© <span id="footerYear"></span> GoyKino. Бүх эрх хуулиар хамгаалагдсан.</div>
@@ -624,7 +619,7 @@
 Хүлээн авагч: Энхнамуун</div>
             </div>
 
-            <button class="pay-submit" onclick="confirmPaymentSubmit()">Төлбөр баталгаажуулах</button>
+            <button class="pay-submit" id="paySubmitBtn" onclick="confirmPaymentSubmit()">Төлбөр баталгаажуулах</button>
         </div>
     </div>
 
