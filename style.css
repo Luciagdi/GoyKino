@@ -440,6 +440,22 @@ svg.lc{width:1.2em;height:1.2em;flex-shrink:0;vertical-align:middle;}
 .mp-hidden-note{display:inline-block;margin-bottom:10px;padding:5px 12px;border-radius:999px;font-size:12.5px;font-weight:700;background:rgba(3,7,27,0.75);border:1px solid rgba(255,255,255,0.15);color:var(--text-main);}
 
 /* ТӨЛБӨР МОДАЛ */
+/* Нэмэх 18 — насны анхааруулга (улаан) */
+.adult-modal-box{max-width:380px;padding:28px 22px 20px;border-radius:20px;text-align:center;border-color:rgba(229,48,58,0.35);
+    background:radial-gradient(90% 60% at 50% 0%,rgba(229,48,58,0.16) 0%,rgba(16,20,36,0) 70%),var(--bg-card);}
+.adult-badge{width:68px;height:68px;margin:0 auto 14px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:900;color:#fff;
+    background:linear-gradient(135deg,#ff5a64 0%,#e5303a 55%,#b4141f 100%);box-shadow:0 10px 28px rgba(229,48,58,0.4);border:3px solid rgba(255,255,255,0.15);}
+.adult-title{font-size:19px;font-weight:800;margin-bottom:8px;}
+.adult-text{font-size:13.5px;line-height:1.55;color:var(--text-muted);}
+.adult-text strong{color:#ff7a82;}
+.adult-notes{list-style:none;display:flex;flex-direction:column;gap:10px;margin:16px 0 18px;padding:12px 14px;border-radius:12px;text-align:left;
+    background:rgba(255,255,255,0.03);border:1px solid var(--border-color);}
+.adult-notes li{display:flex;gap:10px;font-size:12.5px;line-height:1.45;color:var(--text-main);}
+.adult-notes i{width:14px;flex-shrink:0;margin-top:2px;text-align:center;color:#ff7a82;}
+.adult-btn-yes{width:100%;height:46px;border:none;border-radius:999px;cursor:pointer;font-size:14px;font-weight:800;color:#fff;background:#e5303a;}
+.adult-btn-yes:hover{background:#ff4550;}
+.adult-btn-no{width:100%;height:42px;margin-top:8px;border:none;border-radius:999px;cursor:pointer;font-size:13.5px;font-weight:700;color:var(--text-muted);background:transparent;}
+.adult-btn-no:hover{color:var(--text-main);}
 .payment-modal-box{max-width:400px;padding:24px 22px 22px;border-radius:20px;}
 .pay-title{display:flex;align-items:center;justify-content:center;gap:8px;font-size:17px;font-weight:800;color:var(--primary);margin-bottom:14px;}
 .pay-title svg.lc{width:20px;height:20px;}

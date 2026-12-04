@@ -460,7 +460,7 @@ async function resumeMovie(id) {
     if (!p || !m) return;
     let ep = (m.episodes || []).find(e => e.num === p.ep);
     if (!ep) return; // эрх дууссан эсвэл анги устсан — кино хуудас нээгдсэн хэвээр үлдэнэ
-    await playEpisode(ep.num, ep.file, ep.title || `${ep.num}-р анги`);
+    if (await playEpisode(ep.num, ep.file, ep.title || `${ep.num}-р анги`) === false) return; // 18+ анхааруулгаас татгалзсан
     let video = document.getElementById('myVideo');
     let seek = () => { if (p.t > 5 && (!p.d || p.t < p.d - 10)) video.currentTime = p.t; };
     if (video.readyState >= 1) seek(); else video.addEventListener('loadedmetadata', seek, { once: true });
@@ -1763,6 +1763,32 @@ async function refreshHlsToken() {
     return true;
 }
 
+// ===== НАСНЫ АНХААРУУЛГА (Нэмэх 18) =====
+// Нэмэх 18 кино тоглуулахаас өмнө асууна — зөвшөөрвөл энэ session-д дахин асуухгүй.
+// Promise буцаадаг тул дуудсан газар (resumeMovie гэх мэт) хариултыг хүлээгээд үргэлжилнэ.
+const ADULT_OK_KEY = 'goykino_adult_ok';
+let adultOk = false;
+let adultGateResolve = null;
+
+function confirmAdult() {
+    try { if (sessionStorage.getItem(ADULT_OK_KEY) === '1') adultOk = true; } catch (_) { /* санах ойд л хадгална */ }
+    if (adultOk) return Promise.resolve(true);
+    adultGateResolve?.(false); // хариулаагүй өмнөх асуулт байвал цуцална
+    openModal('adultModal');
+    return new Promise(resolve => { adultGateResolve = resolve; });
+}
+
+function answerAdultGate(ok) {
+    if (ok) {
+        adultOk = true;
+        try { sessionStorage.setItem(ADULT_OK_KEY, '1'); } catch (_) { /* санах ойд л хадгална */ }
+    }
+    closeModal('adultModal');
+    let resolve = adultGateResolve;
+    adultGateResolve = null;
+    resolve?.(ok);
+}
+
 async function playEpisode(num, file, title) {
     let videoPlayerBox = document.getElementById('videoPlayerBox');
     let myVideo        = document.getElementById('myVideo');
@@ -1772,6 +1798,8 @@ async function playEpisode(num, file, title) {
         showToast('Видео файл байхгүй байна.', 'error');
         return;
     }
+
+    if (isNemehMovie(movies.find(m => m.id === currentSelectedMovieId)) && !await confirmAdult()) return false;
 
     const gen = ++playEpisodeGen;
     hlsSource = typeof file === 'string' && file.startsWith('hls:')

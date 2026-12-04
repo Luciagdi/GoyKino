@@ -623,6 +623,21 @@
         </div>
     </div>
 
+    <!-- Нэмэх 18 — тоглуулахаас өмнөх насны анхааруулга (script.js: confirmAdult) -->
+    <div id="adultModal" class="modal-overlay">
+        <div class="modal-card adult-modal-box">
+            <div class="adult-badge">18+</div>
+            <h3 class="adult-title">Насанд хүрэгчдийн контент</h3>
+            <p class="adult-text">Энэ кино зөвхөн <strong>18 нас хүрсэн</strong> хүнд зориулагдсан бөгөөд насанд хүрэгчдийн агуулгатай.</p>
+            <ul class="adult-notes">
+                <li><i class="fas fa-user-check"></i><span>Үргэлжлүүлснээр та 18 нас хүрсэн гэдгээ баталгаажуулж байна.</span></li>
+                <li><i class="fas fa-shield-alt"></i><span>Та өөрийн сонголтоор үзэж байгаа бөгөөд үүнээс үүдэх аливаа үр дагаврыг GoyKino хариуцахгүй.</span></li>
+            </ul>
+            <button class="adult-btn-yes" onclick="answerAdultGate(true)">Би 18 нас хүрсэн, үргэлжлүүлэх</button>
+            <button class="adult-btn-no" onclick="answerAdultGate(false)">Гарах</button>
+        </div>
+    </div>
+
     <!-- Нууц үг мартсан - OTP системтэй -->
     <div id="forgotModal" class="modal-overlay">
         <div class="modal-card" style="max-width:420px;">
